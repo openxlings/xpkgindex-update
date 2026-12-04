@@ -17,6 +17,7 @@ from xpkgindex_update.manifest import (
     package_info,
     tag_version,
     validate_config,
+    version_blocks,
     version_key,
 )
 
@@ -131,8 +132,9 @@ def test_append_preserves_old_versions_and_build_fields(index):
     assert append(root, record, client)
     after = path.read_text()
     assert_preserved(before, after)
-    assert after.count('["1.1.0"] =') == 4  # One definition, three references.
-    assert after.count('url = "https://github.com/acme/foo/archive/refs/tags/v1.1.0.tar.gz"') == 1
+    # Three tables of their own: the version is written in place in each.
+    assert after.count('["1.1.0"] = {') == 3
+    assert after.count('url = "https://github.com/acme/foo/archive/refs/tags/v1.1.0.tar.gz"') == 3
     assert 'generated_files = { ["x"] = [==[ { } -- "quoted" ]==] }' in after
     assert not append(root, record, client)
     assert after == path.read_text()
@@ -312,8 +314,30 @@ def test_xim_fixture_never_moves_an_existing_latest_alias(index):
     assert path.read_bytes() == before
 
 
-def test_shared_resources_append_again_without_changing_old_references(index):
+def referring(text):
+    """The fixture with macosx and windows referring to linux's table."""
+    node = parse(text).fields["xpm"]
+    for platform in ("windows", "macosx"):
+        value = node.fields[platform]
+        text = text[:value.start] + '{ ref = "linux" }' + text[value.end:]
+        node = parse(text).fields["xpm"]
+    return text
+
+
+def with_local_table(text):
+    """The fixture with every platform's version stated through one local table."""
+    node = parse(text).fields["xpm"]
+    entry = node.fields["linux"].fields["1.0.0"]
+    shared = text[entry.start:entry.end]
+    for platform in ("windows", "macosx", "linux"):
+        value = parse(text).fields["xpm"].fields[platform].fields["1.0.0"]
+        text = text[:value.start] + 'versions["1.0.0"]' + text[value.end:]
+    return 'local versions = { ["1.0.0"] = ' + shared + ' }\n' + text
+
+
+def test_a_shared_table_receives_each_version_once(index):
     root, path = index
+    path.write_text(referring(descriptor()))
     client = FakeGitHub()
     assert append(root, check_package(package_info(path, root), client), client)
     first = path.read_text()
@@ -323,15 +347,46 @@ def test_shared_resources_append_again_without_changing_old_references(index):
     assert append(root, record, client)
     second = path.read_text()
     assert_preserved(first, second)
-    assert second.count("local versions =") == 1
-    assert second.count('v1.2.0.tar.gz') == 1
+    assert second.count('["1.2.0"] = {') == 1
+    assert second.count('{ ref = "linux" }') == 2
     info = package_info(path, root)
+    assert set(info["platforms"]) == {"linux", "macosx", "windows"}
     for platform in info["platforms"].values():
         assert platform["entries"]["1.2.0"].plain()["sha256"] == "b" * 64
 
 
+def test_a_platform_reference_holds_the_versions_of_the_table_it_names(index):
+    root, path = index
+    duplicated = descriptor()
+    for spelling in ('{ ref = "linux" }', '{ inherits = "linux" }'):
+        written_once = referring(duplicated).replace('{ ref = "linux" }', spelling)
+        path.write_text(written_once)
+        info = package_info(path, root)
+        linux = info["platforms"]["linux"]["node"]
+        for platform in info["platforms"].values():
+            assert list(platform["entries"]) == ["1.0.0"]
+            assert platform["node"] is linux
+        # Writing versions once removes none of them.
+        assert_preserved(duplicated, written_once)
+        assert version_blocks(written_once)["windows"].keys() == {"1.0.0"}
+
+
+def test_platforms_with_tables_of_their_own_each_take_the_version(index):
+    root, path = index
+    text = descriptor()
+    value = parse(text).fields["xpm"].fields["macosx"]
+    path.write_text(text[:value.start] + '{ ref = "linux" }' + text[value.end:])
+    client = FakeGitHub()
+    assert append(root, check_package(package_info(path, root), client), client)
+    after = path.read_text()
+    assert after.count('["1.1.0"] = {') == 2  # linux's table, read by macosx, and windows'
+    for platform in package_info(path, root)["platforms"].values():
+        assert platform["entries"]["1.1.0"].plain()["sha256"] == "b" * 64
+
+
 def test_shared_definition_is_immutable_even_if_references_do_not_change(index):
     root, path = index
+    path.write_text(with_local_table(descriptor()))
     client = FakeGitHub()
     append(root, check_package(package_info(path, root), client), client)
     before = path.read_text()
@@ -348,6 +403,7 @@ def test_shared_definition_is_immutable_even_if_references_do_not_change(index):
 ])
 def test_shared_tables_reject_mutation_and_rebinding(index, mutation):
     root, path = index
+    path.write_text(with_local_table(descriptor()))
     client = FakeGitHub()
     append(root, check_package(package_info(path, root), client), client)
     with pytest.raises(Invalid, match="shared"):
@@ -387,23 +443,15 @@ def test_platform_specific_resources_stay_separate(index):
     assert_preserved(source, path.read_text())
 
 
-def test_shared_resources_avoid_colliding_with_hook_locals(index):
+def test_a_version_is_written_in_place_never_through_a_local_table(index):
     root, path = index
-    path.write_text(descriptor(extra='local versions = {}'))
-    client = FakeGitHub()
-    assert append(root, check_package(package_info(path, root), client), client)
-    assert path.read_text().startswith('local xpkg_versions =')
-
-
-def test_unresolvable_shared_prefix_never_writes(index):
-    root, path = index
-    path.write_text('import("something")\n' + descriptor())
-    before = path.read_bytes()
-    client = FakeGitHub()
-    record = check_package(package_info(path, root), client)
-    with pytest.raises(Invalid):
-        append(root, record, client)
-    assert path.read_bytes() == before
+    for source in (descriptor(extra='local versions = {}'), 'import("something")\n' + descriptor()):
+        path.write_text(source)
+        client = FakeGitHub()
+        assert append(root, check_package(package_info(path, root), client), client)
+        after = path.read_text()
+        assert after.startswith(source.split("\n", 1)[0])
+        assert after.count('["1.1.0"] = {') == 3
 
 
 @pytest.mark.parametrize("change", [

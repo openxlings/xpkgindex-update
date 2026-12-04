@@ -88,29 +88,33 @@ dispatches. CLI proposals can consume a previously checked plan; the composite
 
 ## Shared resources
 
-When every platform uses the same URL and SHA256, new resources are written
-once before the package declaration:
+Versions every platform shares are written once: one platform's table states
+them, and the other platforms refer to it with the xpackage V1 platform
+reference, `ref = "<platform>"` or `inherits = "<platform>"`:
 
 ```lua
-local versions = {
-    ["1.2.0"] = { url = "https://example.org/foo-1.2.0.tar.gz", sha256 = "…" },
-}
-
 package = {
     -- identity, update declaration and build settings
     xpm = {
-        linux = { ["1.2.0"] = versions["1.2.0"] },
-        macosx = { ["1.2.0"] = versions["1.2.0"] },
-        windows = { ["1.2.0"] = versions["1.2.0"] },
+        linux = {
+            ["1.2.0"] = { url = "https://example.org/foo-1.2.0.tar.gz", sha256 = "…" },
+        },
+        macosx = { ref = "linux" },
+        windows = { ref = "linux" },
     },
 }
 ```
 
-Future releases append to the same resource table. Existing inline versions
-are left untouched. Different platform resources remain separate. Literal
-local tables and their literal-key references are read statically; Lua is never
-executed. Shared definitions are covered by the same preservation checks as
-inline entries. Mutation, rebinding and dynamic references are rejected.
+A platform that refers to another holds the versions it does not state itself,
+as the installer resolves them. A new version is written once, in place, into
+the table the platforms read; platforms with tables of their own each receive
+it in their own. Different resources for platforms that read one table are
+refused. A version is never written through a local table: a reader that does
+not run the descriptor, such as mcpp up to 2026.11.27.1, reads a version's
+`revision` only from a table written in place. Literal local tables and their
+literal-key references in existing descriptors are read statically; Lua is
+never executed. Shared definitions are covered by the same preservation checks
+as inline entries. Mutation, rebinding and dynamic references are rejected.
 
 ## Develop
 

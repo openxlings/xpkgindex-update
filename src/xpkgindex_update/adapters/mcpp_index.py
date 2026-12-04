@@ -1,4 +1,10 @@
-"""Append explicit platform entries without rewriting existing source."""
+"""Append explicit platform entries without rewriting existing source.
+
+A version is written in place, as a table, once per table that states
+versions: platforms that refer to one table (`macosx = { ref = "linux" }`)
+receive it once, through that table; platforms with tables of their own each
+receive it in their own.
+"""
 
 from __future__ import annotations
 
@@ -7,26 +13,19 @@ import re
 from pathlib import Path
 
 from ..github import GitHub
-from ..lua_edit import Invalid, parse, tokens
+from ..lua_edit import Invalid, parse
 from ..manifest import (
     assert_preserved,
     descriptor_digest,
     expand,
     package_info,
     repo_for,
+    resolved_entry,
     tag_version,
     url_for,
     validate_config,
     version_key,
 )
-
-
-def ordered_resource(key, node):
-    try:
-        version_key(key)
-        return node.kind == "table" and set(node.fields) == {"url", "sha256"}
-    except Invalid:
-        return False
 
 
 def append(root: Path, record: dict, github: GitHub) -> bool:
@@ -106,46 +105,16 @@ def append(root: Path, record: dict, github: GitHub) -> bool:
         return (f"{{\n{indent}    url = {url},\n"
                 f"{indent}    sha256 = {quote(digest)},\n{indent}}}")
 
-    # A shared whole-platform table is edited once. Different assets cannot
-    # be represented by that table, so refuse instead of changing old aliases.
+    # A table several platforms read is edited once. Different assets cannot
+    # be represented by that table, so refuse instead of changing old entries.
     unique = {}
     for node, resources in validated:
         if node.start in unique and unique[node.start][1] != resources:
             raise Invalid("shared platform table requires identical resources")
         unique[node.start] = (node, resources)
-    same = len(validated) > 1 and all(resources == validated[0][1] for _, resources in validated)
-    if same and len(unique) > 1:
-        # Reuse an existing resource-only local table already referenced by a
-        # version entry. Otherwise add one without rewriting historical rows.
-        shared = None
-        for name, table in info["bindings"].items():
-            if (table.fields and all(ordered_resource(key, value) for key, value in table.fields.items())
-                    and any(entry.reference is value for value in table.fields.values()
-                            for platform in info["platforms"].values()
-                            for entry in platform["entries"].values())):
-                shared = (name, table)
-                break
-        resources = validated[0][1]
-        if shared:
-            name, table = shared
-            if candidate in table.fields:
-                raise Invalid("candidate already exists in the shared resource table")
-            insert(table, lambda indent: f"{indent}[{quote(candidate)}] = "
-                   + resource_value(resources, indent) + ",")
-        else:
-            names = {token.value for token in tokens(text) if token.kind == "word"}
-            name = "versions"
-            while name in names:
-                name = "xpkg_" + name
-            definition = (f"local {name} = {{\n    [{quote(candidate)}] = "
-                          + resource_value(resources, "    ") + ",\n}\n\n")
-            edits.append((0, definition))
-        for node, _ in unique.values():
-            insert(node, lambda indent: f"{indent}[{quote(candidate)}] = {name}[{quote(candidate)}],")
-    else:
-        for node, resources in unique.values():
-            insert(node, lambda indent, resources=resources:
-                   f"{indent}[{quote(candidate)}] = " + resource_value(resources, indent) + ",")
+    for node, resources in unique.values():
+        insert(node, lambda indent, resources=resources:
+               f"{indent}[{quote(candidate)}] = " + resource_value(resources, indent) + ",")
     updated = text
     for position, value in sorted(edits, reverse=True):
         updated = updated[:position] + value + updated[position:]
@@ -155,7 +124,7 @@ def append(root: Path, record: dict, github: GitHub) -> bool:
         urls = {key: resource["url"] for key, resource in resources.items()}
         expected = {"url": urls["GLOBAL"] if set(urls) == {"GLOBAL"} else urls,
                     "sha256": next(iter(resources.values()))["sha256"]}
-        entry = platforms[plat].table().get(candidate)
+        entry = resolved_entry(platforms, plat, candidate)
         if entry is None or entry.plain() != expected:
             raise Invalid("generated version does not resolve to the verified resource")
     # Atomic replacement only after every platform and download has been checked.
