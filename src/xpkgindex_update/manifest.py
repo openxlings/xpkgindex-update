@@ -68,6 +68,49 @@ def tag_version(template: str, tag: str) -> str | None:
     return match[1].replace(separator, ".") if separator else match[1]
 
 
+# Keys of a platform table that are not versions.
+PLATFORM_KEYS = ("latest", "source", "url_template", "res_versioned", "deps", "inherits", "ref", "exports", "strip")
+
+
+def referred(node: Node) -> str | None:
+    """The platform a platform table refers to, or None: the xpackage V1
+    platform reference, `macosx = { ref = "linux" }`, or `inherits = "linux"`."""
+    if node.kind != "table":
+        return None
+    for key in ("inherits", "ref"):
+        value = node.fields.get(key)
+        if value is not None and value.kind == "string":
+            return value.string()
+    return None
+
+
+def platform_chain(xpm: dict[str, Node], plat: str) -> list[Node]:
+    """The tables a platform reads, its own first, then each table referred to
+    in turn, as the installer (libxpkg) resolves them: the platform holds the
+    versions it does not state itself. A platform already passed, or one xpm
+    has no table for, ends the chain."""
+    chain, seen, name = [], set(), plat
+    while name and name not in seen and name in xpm and xpm[name].kind == "table":
+        seen.add(name)
+        chain.append(xpm[name].definition())
+        name = referred(xpm[name])
+    return chain
+
+
+def version_entries(node: Node) -> dict[str, Node]:
+    """The versions a platform table states itself."""
+    entries = {k: v for k, v in node.table().items() if not k.startswith("#") and k not in PLATFORM_KEYS}
+    # Only table entries with a URL/hash or historical sentinels are versions.
+    return {k: v for k, v in entries.items() if v.kind == "table" and
+            ("url" in v.fields or "sha256" in v.fields) or v.kind == "string"}
+
+
+def resolved_entry(xpm: dict[str, Node], plat: str, version: str) -> Node | None:
+    """A platform's version, through its references."""
+    return next((block.fields[version] for block in platform_chain(xpm, plat)
+                 if version in block.fields), None)
+
+
 def package_info(path: Path, root: Path) -> dict:
     root = root.resolve()
     path = path.resolve()
@@ -81,18 +124,23 @@ def package_info(path: Path, root: Path) -> dict:
     extension = pkg.get("extensions")
     auto = extension.table().get("autoupdate") if extension else None
     platforms = {}
-    source = pkg["xpm"].table().get("source")
+    xpm = pkg["xpm"].table()
+    source = xpm.get("source")
     for plat in PLATFORMS:
-        node = pkg["xpm"].table().get(plat)
-        if node:
-            entries = {k: v for k, v in node.table().items() if not k.startswith("#") and k not in
-                       ("latest", "source", "url_template", "res_versioned", "deps", "inherits")}
-            # Only table entries with a URL/hash or historical sentinels are versions.
-            entries = {k: v for k, v in entries.items() if v.kind == "table" and
-                       ("url" in v.fields or "sha256" in v.fields) or v.kind == "string"}
-            if entries:
-                platforms[plat] = {"node": node, "entries": entries,
-                                   "source": node.fields.get("source", source)}
+        # A platform that refers to another holds that table's versions; a new
+        # version goes to the first table of the chain that states versions,
+        # so platforms sharing one table are edited once.
+        chain = platform_chain(xpm, plat)
+        entries, holder = {}, None
+        for block in chain:
+            own = version_entries(block)
+            if own and holder is None:
+                holder = block
+            for key, value in own.items():
+                entries.setdefault(key, value)
+        if entries:
+            platforms[plat] = {"node": holder, "entries": entries,
+                               "source": next((b.fields["source"] for b in chain if "source" in b.fields), source)}
     direct = []
     for plat, info in platforms.items():
         for version, entry in info["entries"].items():
@@ -291,13 +339,20 @@ def any_reference(node: Node) -> bool:
 
 
 def version_blocks(text: str) -> dict[str, dict[str, str]]:
-    pkg = parse(text).table()
+    """Every platform's versions and their source text, through platform
+    references: a platform written as `{ ref = "linux" }` still lists every
+    version it holds, so writing shared versions once removes none."""
+    xpm = parse(text).table()["xpm"].fields
     out = {}
     for plat in PLATFORMS:
-        node: Node | None = pkg["xpm"].fields.get(plat)
-        if node:
-            out[plat] = {key: source_value(text, value) for key, value in node.fields.items()
-                         if ordered(key) or re.match(r"^(?:\d|b\d)", key)}
+        chain = platform_chain(xpm, plat)
+        if chain:
+            blocks: dict[str, str] = {}
+            for node in chain:
+                for key, value in node.fields.items():
+                    if (ordered(key) or re.match(r"^(?:\d|b\d)", key)) and key not in blocks:
+                        blocks[key] = source_value(text, value)
+            out[plat] = blocks
     return out
 
 
@@ -468,8 +523,8 @@ def assert_preserved(before: str, after: str) -> None:
             raise Invalid("existing version order changed")
         for version, raw in entries.items():
             if new[plat][version] != raw:
-                before_pkg = parse(before).table()["xpm"].fields[plat].fields[version]
-                after_pkg = parse(after).table()["xpm"].fields[plat].fields[version]
+                before_pkg = resolved_entry(parse(before).table()["xpm"].fields, plat, version)
+                after_pkg = resolved_entry(parse(after).table()["xpm"].fields, plat, version)
                 old_plain, new_plain = _entry_plain(before_pkg), _entry_plain(after_pkg)
                 if not (is_corrective_revision(old_plain, new_plain, version)
                         or gains_architectures(old_plain, new_plain)):
