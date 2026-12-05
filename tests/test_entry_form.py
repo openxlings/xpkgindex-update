@@ -160,6 +160,21 @@ def test_an_entry_without_a_digest_may_gain_one_with_an_architecture():
     assert not gains_architectures(old | {'url': 'https://e.org/x.tar.gz'}, new)
 
 
+def test_an_entry_written_as_its_url_may_name_its_architectures():
+    """`["16.1.0"] = "XLINGS_RES"` is `{ url = "XLINGS_RES" }`: the same url
+    with a digest per architecture keeps what it had (xim-pkgindex's
+    aarch64-linux-musl-gcc, design 2026-11-27 §5.6)."""
+    new = {'url': 'XLINGS_RES', 'sha256': {'x86_64': H, 'aarch64': 'c' * 64}}
+    assert gains_architectures('XLINGS_RES', new)
+    assert not gains_architectures('https://e.org/f.tar.gz', new)
+    before = 'package = { xpm = { linux = { ["16.1.0"] = "XLINGS_RES" } } }'
+    after = ('package = { xpm = { linux = { ["16.1.0"] = { url = "XLINGS_RES",'
+             ' sha256 = { x86_64 = "%s", aarch64 = "%s" } } } } }' % (H, 'c' * 64))
+    assert_preserved(before, after)
+    with pytest.raises(Invalid):
+        assert_preserved(before, after.replace('"XLINGS_RES"', '"https://e.org/f.tar.gz"'))
+
+
 TEMPLATED = '''package = {
     name = "foo", spec = "2", archs = {"x86_64", "aarch64"},
     extensions = { autoupdate = {
