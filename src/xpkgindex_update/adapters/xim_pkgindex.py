@@ -207,6 +207,58 @@ def artifact_form(info, plat, arches):
     return None
 
 
+SOURCE_VARIABLES = {'${version}', '${arch_alias}', '${arch}'}
+
+
+def template_aliases(entry):
+    """The aliases of a template-form entry, or None.
+
+    `{ arch_alias = { x86_64 = "amd64" }, sha256 = { x86_64 = h } }` downloads
+    through its platform's `source` template: the alias fills `${arch_alias}`
+    and each architecture has its own digest. An entry that names a URL or an
+    architecture key is another form."""
+    if entry is None or entry.kind != 'table' or set(entry.fields) & ARCHES or 'url' in entry.fields:
+        return None
+    alias, sha = entry.fields.get('arch_alias'), entry.fields.get('sha256')
+    if alias is None or sha is None or alias.kind != 'table' or sha.kind != 'table' or not sha.fields:
+        return None
+    aliases, digests = alias.plain(), sha.plain()
+    if set(digests) - ARCHES or not set(digests) <= set(aliases) or not all(isinstance(v, str) for v in aliases.values()):
+        return None
+    return aliases
+
+
+def source_urls(source, version, arch, alias):
+    """The URL of each region of a platform `source` for one architecture, or None
+    when the template needs more than the version and the architecture."""
+    try:
+        urls = regions(source.plain())
+    except Invalid:
+        return None
+    result = {}
+    for region, template in urls.items():
+        if set(re.findall(r'\$\{[^}]*\}', template)) - SOURCE_VARIABLES:
+            return None
+        result[region] = template.replace('${version}', version).replace('${arch_alias}', alias).replace('${arch}', arch)
+    return result
+
+
+def template_form(info, plat, version, values):
+    """The entry for a new version in the form of the platform's newest entry
+    when that is a template-form entry and the verified URLs are what its
+    `source` template gives for the version. None: written per architecture."""
+    source = platform_source(info['package']['xpm'].fields, plat)
+    aliases = template_aliases(newest_entry(info, plat))
+    if source is None or aliases is None or 'shared' in values or set(values) - set(aliases):
+        return None
+    for arch, value in values.items():
+        urls = source_urls(source, version, arch, aliases[arch])
+        resource = value['url'] if isinstance(value['url'], dict) else {'GLOBAL': value['url']}
+        if urls is None or any(urls.get(region) != url for region, url in resource.items()):
+            return None
+    return {'arch_alias': {arch: aliases[arch] for arch in values}, 'sha256': {arch: value['sha256'] for arch, value in values.items()}}
+
+
 def validate_config(info):
     auto = config(info)
     if auto['latest'] not in ('advance', 'keep'):
@@ -464,7 +516,24 @@ def verify_candidates(info, before, github, reviewed=False):
                 continue
             node = info['platforms'][plat]['entries'][version]
             entry = node.plain()
-            named = named_artifact(node, platform_source(info['package']['xpm'].fields, plat))
+            source = platform_source(info['package']['xpm'].fields, plat)
+            aliases = template_aliases(node)
+            if aliases is not None:
+                # The platform's template form: the URLs are its `source` for this
+                # version, the digest is the entry's, per architecture.
+                if set(arches) == {'shared'} or set(arches) != set(entry['sha256']):
+                    raise Invalid('candidate resource architecture matrix differs from declaration')
+                for arch in arches:
+                    urls = source_urls(source, version, arch, aliases[arch])
+                    if urls is None:
+                        raise Invalid('candidate source template needs more than the version and the architecture')
+                    resources = {region: {'url': url, 'sha256': entry['sha256'][arch]}
+                                 for region, url in urls.items() if region in auto['targets']}
+                    if any(t['required'] and r not in resources for r, t in auto['targets'].items()):
+                        raise Invalid('candidate omits a required resource or adds an undeclared region')
+                    assets.append({'platform': plat, 'arch': arch, 'resources': resources})
+                continue
+            named = named_artifact(node, source)
             if named:
                 # One artifact named for its architectures: the form of the
                 # platform's entries (the newest one before this change).
@@ -586,7 +655,7 @@ def append(root: Path, record: dict, github: GitHub):
             value = next(iter(values.values()))
             versions[plat] = {'url': value['url'], 'sha256': {a: value['sha256'] for a in named}}
         else:
-            versions[plat] = values['shared'] if set(values) == {'shared'} else values
+            versions[plat] = template_form(info, plat, candidate, values) or (values['shared'] if set(values) == {'shared'} else values)
     text = info['text']
     edits = []
     seen_nodes = set()

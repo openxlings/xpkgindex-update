@@ -158,3 +158,61 @@ def test_an_entry_without_a_digest_may_gain_one_with_an_architecture():
            'aarch64': {'url': 'https://e.org/g.tar.gz', 'sha256': 'c' * 64}, 'revision': 1}
     assert gains_architectures({'url': 'https://e.org/f.tar.gz'}, new)
     assert not gains_architectures(old | {'url': 'https://e.org/x.tar.gz'}, new)
+
+
+TEMPLATED = '''package = {
+    name = "foo", spec = "2", archs = {"x86_64", "aarch64"},
+    extensions = { autoupdate = {
+        source = "https://github.com/acme/foo/releases", tag = "v${version}",
+        resources = { GLOBAL = { url = { linux = {
+            x86_64 = "https://example.org/${tag}/foo-amd64.tar.gz",
+            aarch64 = "https://example.org/${tag}/foo-arm64.tar.gz",
+        } } } },
+    } },
+    xpm = {
+        linux = {
+            source = {
+                GLOBAL = "https://example.org/v${version}/foo-${arch_alias}.tar.gz",
+                CN = "https://mirror.example/foo/${version}/foo-${arch_alias}.tar.gz",
+            },
+            ["latest"] = { ref = "1.0.0" },
+            ["1.0.0"] = {
+                arch_alias = { x86_64 = "amd64", aarch64 = "arm64" },
+                sha256 = { x86_64 = "%s", aarch64 = "%s" },
+            },
+        },
+    },
+}
+''' % (H, H)
+
+
+def test_a_source_template_entry_is_written_in_its_template_form(tmp_path):
+    """A platform that downloads through a `${arch_alias}` source keeps `arch_alias` and a digest per architecture."""
+    path = tmp_path / 'pkgs/f/foo.lua'
+    path.parent.mkdir(parents=True)
+    path.write_text(TEMPLATED)
+    before = path.read_text()
+    client = FakeGitHub()
+    record = xim.check_package(xim.package_info(path, tmp_path), client)
+    assert record['status'] == 'update-ready', record
+    assert xim.append(tmp_path, record, client)
+    entry = parse(path.read_text()).fields['xpm'].fields['linux'].fields['1.1.0'].plain()
+    assert entry == {'arch_alias': {'x86_64': 'amd64', 'aarch64': 'arm64'},
+                     'sha256': {'x86_64': 'b' * 64, 'aarch64': 'b' * 64}}
+    xim.guard(before, path.read_text())
+    [report] = xim.verify_candidates(xim.package_info(path, tmp_path), before, client)
+    assert report['candidate'] == '1.1.0'
+    urls = sorted(a['resources']['GLOBAL']['url'] for a in report['assets'])
+    assert urls == ['https://example.org/v1.1.0/foo-amd64.tar.gz', 'https://example.org/v1.1.0/foo-arm64.tar.gz']
+
+
+def test_urls_that_differ_from_the_source_template_stay_per_architecture(tmp_path):
+    path = tmp_path / 'pkgs/f/foo.lua'
+    path.parent.mkdir(parents=True)
+    path.write_text(TEMPLATED.replace('foo-amd64.tar.gz",\n            aarch64', 'foo_linux_amd64.tar.gz",\n            aarch64'))
+    client = FakeGitHub()
+    record = xim.check_package(xim.package_info(path, tmp_path), client)
+    assert record['status'] == 'update-ready', record
+    assert xim.append(tmp_path, record, client)
+    entry = parse(path.read_text()).fields['xpm'].fields['linux'].fields['1.1.0'].plain()
+    assert set(entry) == {'x86_64', 'aarch64'}

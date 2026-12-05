@@ -256,6 +256,13 @@ those architectures) writes the new version the same way, with the new hash unde
 each of them; per-architecture URLs write a per-architecture entry. A published
 entry may gain an artifact for an architecture it did not name, keeping every
 artifact it had (its `revision` may rise); any other change is refused as before.
+A platform that downloads through a `source` template with `${arch_alias}` keeps the
+template form: when the newest entry is `{ arch_alias = { ... }, sha256 = { ... } }` and the
+verified URLs are what the template gives for the new version (each architecture's alias in
+`${arch_alias}`), the new version is `{ arch_alias = <the same aliases>, sha256 = { <arch> = <digest> } }`
+with a digest per architecture. URLs that differ from the template stay a per-architecture
+`{ url, sha256 }` entry, which a `${arch_alias}` template cannot resolve; `verify` reads a
+template-form entry back by expanding the template and checking each digest.
 Alias keys beside `latest` (`lts`) are runtime metadata: an automatic update keeps
 them, a reviewed change moves them.
 
