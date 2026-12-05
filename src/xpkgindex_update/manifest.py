@@ -460,7 +460,10 @@ _ARCHES = {"x86_64", "aarch64", "x86", "armv7", "riscv64"}
 
 def _artifacts_of(plain) -> dict | None:
     """arch (or "*" for every one) -> (url, digest) of an entry's artifacts,
-    with what else the entry states; None when the entry is not a table."""
+    with what else the entry states; None when the entry is not a table.
+    An entry written as a string (`["1.0"] = "XLINGS_RES"`) is its url."""
+    if isinstance(plain, str):
+        plain = {"url": plain}
     if not isinstance(plain, dict):
         return None
     arches = {k: v for k, v in plain.items() if k in _ARCHES and isinstance(v, dict)}
