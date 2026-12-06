@@ -65,10 +65,15 @@ def regions(value):
 def config(info):
     """Normalize the public URL-based declaration; no legacy xim translation."""
     auto = info['autoupdate']
-    if not isinstance(auto, dict) or not {'source', 'resources'} <= set(auto) or set(auto) - {'source', 'resources', 'tag', 'latest', 'verify', 'divergence'}:
-        raise Invalid('xim autoupdate requires source and resources; optional tag, latest, verify, divergence')
+    if not isinstance(auto, dict) or not {'source', 'resources'} <= set(auto) or set(auto) - {'source', 'resources', 'tag', 'latest', 'verify', 'divergence', 'since'}:
+        raise Invalid('xim autoupdate requires source and resources; optional tag, latest, verify, divergence, since')
     if auto.get('divergence', 'shared') not in ('shared', 'platform'):
         raise Invalid('divergence must be shared or platform')
+    floors = auto.get('since', {})
+    if not isinstance(floors, dict) or any(
+            not isinstance(arches, dict) or any(not isinstance(v, str) or not ordered(v) for v in arches.values())
+            for arches in floors.values()):
+        raise Invalid('since must map platform and architecture to an ordered version')
     source = auto['source']
     match = re.fullmatch(r'https://github\.com/([\w.-]+/[\w.-]+)/(releases|tags)/?', source if isinstance(source, str) else '')
     if not match and not appcast.is_appcast(source):
@@ -272,6 +277,9 @@ def validate_config(info):
     if not info['platforms']:
         raise Invalid('no versioned platforms')
     refs = latest_refs(info)
+    for plat, floors in auto.get('since', {}).items():
+        if any(arch not in matrix(info).get(plat, {}) for arch in floors):
+            raise Invalid('since names a platform or architecture the resources do not declare')
     for plat, arches in matrix(info).items():
         entries = info['platforms'][plat]['entries']
         newest = max((v for v in entries if ordered(v)), key=version_key)
@@ -494,6 +502,21 @@ def historical(version, old):
     return bool(existing) and version_key(version) < max(existing)
 
 
+def accepts(info, plat, version, declared, have, backfill):
+    """Whether an addition's architectures satisfy the declared matrix.
+
+    An update candidate carries exactly the declared architectures. A historical
+    backfill may leave out the ones `since` says upstream had not yet published
+    at that version, and nothing else."""
+    if declared == {'shared'}:
+        return True
+    if not backfill:
+        return have == declared
+    floors = config(info).get('since', {}).get(plat, {})
+    required = {a for a in declared if a not in floors or version_key(version) >= version_key(floors[a])}
+    return bool(have) and required <= have <= declared
+
+
 def verify_candidates(info, before, github, reviewed=False):
     """Verify only versions added in this diff; never discover future releases.
 
@@ -510,6 +533,7 @@ def verify_candidates(info, before, github, reviewed=False):
     auto, expected = config(info), matrix(info)
     reports = []
     for version in sorted(versions, key=version_key):
+        backfill = historical(version, old)
         assets = []
         for plat, arches in expected.items():
             if version not in additions[plat]:
@@ -521,9 +545,9 @@ def verify_candidates(info, before, github, reviewed=False):
             if aliases is not None:
                 # The platform's template form: the URLs are its `source` for this
                 # version, the digest is the entry's, per architecture.
-                if set(arches) == {'shared'} or set(arches) != set(entry['sha256']):
+                if set(arches) == {'shared'} or not accepts(info, plat, version, set(arches), set(entry['sha256']), backfill):
                     raise Invalid('candidate resource architecture matrix differs from declaration')
-                for arch in arches:
+                for arch in sorted(set(entry['sha256'])):
                     urls = source_urls(source, version, arch, aliases[arch])
                     if urls is None:
                         raise Invalid('candidate source template needs more than the version and the architecture')
@@ -540,14 +564,14 @@ def verify_candidates(info, before, github, reviewed=False):
                 previous = [v for v in old[plat].fields if ordered(v)] if plat in old else []
                 form = named_artifact(old[plat].fields[max(previous, key=version_key)],
                                       platform_source(old, plat)) if previous else None
-                if form is not None and set(named) != set(form):
+                if form is not None and not accepts(info, plat, version, set(form), set(named), backfill):
                     raise Invalid('candidate names other architectures than the platform\'s entries')
-                if set(arches) != {'shared'} and set(arches) != set(named):
+                if not accepts(info, plat, version, set(arches), set(named), backfill):
                     raise Invalid('candidate resource architecture matrix differs from declaration')
                 entry = {**entry, 'sha256': next(iter(entry['sha256'].values()))}
-            elif set(arches) != {'shared'} and set(entry) != set(arches):
+            elif not accepts(info, plat, version, set(arches), set(entry), backfill):
                 raise Invalid('candidate resource architecture matrix differs from declaration')
-            for arch in arches:
+            for arch in [a for a in arches if a == 'shared' or a in (named or entry)]:
                 resource = entry if arch == 'shared' or named else entry[arch]
                 if set(resource) != {'url', 'sha256'}:
                     raise Invalid('candidate must contain explicit URL and SHA256 resources')
@@ -558,7 +582,6 @@ def verify_candidates(info, before, github, reviewed=False):
                 assets.append({'platform': plat, 'arch': arch, 'resources': resources})
         if len({tuple(sorted(a['resources'])) for a in assets}) != 1:
             raise Invalid('candidate optional targets must cover the full matrix')
-        backfill = historical(version, old)
         tag = None if backfill else candidate_tag(info, version, assets)
         for asset in assets:
             for region, resource in asset['resources'].items():

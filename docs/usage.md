@@ -239,7 +239,8 @@ Existing partial candidates are conflicts. `divergence = "platform"` opts a
 package out of both uniformity rules when upstream numbers releases per platform:
 latest refs may then name different versions per platform, and a PR may append a
 version to a subset of platforms (each addition still needs the full declared
-architecture matrix, explicit URL and SHA256 literals, and byte verification).
+architecture matrix, explicit URL and SHA256 literals, and byte verification; a
+historical backfill may omit a cell below its `since` floor, see below).
 Automatic advancement stays conservative: an update-ready plan must still beat
 every platform's newest version and complete the whole resource matrix, which
 converges the pointers in one atomic append. Existing
@@ -312,6 +313,22 @@ An added version that is not newer than every existing version is a historical
 backfill: `append` can never write it, so its URLs are the ones the entry declares
 instead of the release template. It keeps the platform, architecture, required
 region, SHA256, sidecar and CN redirect checks, and reports `kind: historical`.
+
+A cell upstream began to publish only at some version is declared with `since`, a
+platform, architecture and first-version table beside `resources`:
+
+```lua
+since = { windows = { aarch64 = "19.9.0" } },
+```
+
+A historical backfill may then leave out the cells whose floor is above its version,
+and no others: without the key it names every declared architecture, as before.
+Everything the entry does name is verified as above, and an entry may still name a
+cell below its floor. Update candidates are not affected and cover the whole matrix;
+a `shared` cell takes no floor; a floor must name a declared cell and an ordered
+version. A floor describes a cell that appears once and stays, not one that comes and
+goes. Show upstream's evidence in the pull request (the cell's URL answers 404 below
+the floor and 200 at it): the updater cannot check upstream's history.
 
 `guard` and `verify` freeze dependencies, other runtime metadata and hooks, which
 the updater never writes. For a reviewed pull request, pass `--reviewed`: published
