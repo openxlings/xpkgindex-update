@@ -127,3 +127,31 @@ def test_reviewed_advance_verification_checks_every_platform_resource(tmp_path):
     client.artifact = lambda url: {'url': url, 'size': 12, 'sha256': H, 'final_host': 'example.org'}
     with pytest.raises(Invalid, match='does not exist'):
         xim.verify_candidates(xim.package_info(path, tmp_path), before, client, reviewed=True)
+
+
+def test_reviewed_advance_verifies_a_source_template_target(tmp_path):
+    before = '''package = {
+    name = "foo", spec = "2",
+    extensions = { autoupdate = {
+        source = "https://github.com/acme/foo/releases",
+        resources = { GLOBAL = "https://example.org/foo-${version}.tar.gz" },
+    } },
+    xpm = {
+        source = "https://example.org/foo-${version}.tar.gz",
+        linux = {
+            ["latest"] = { ref = "1.0.0" },
+            ["1.0.0"] = { sha256 = { x86_64 = "%s" } },
+            ["1.1.0"] = { sha256 = { x86_64 = "%s" } },
+        },
+    },
+}
+''' % (H, H)
+    after = before.replace('["latest"] = { ref = "1.0.0" }', '["latest"] = { ref = "1.1.0" }')
+    path = tmp_path / 'pkgs/f/foo.lua'
+    path.parent.mkdir(parents=True)
+    path.write_text(after)
+    client = FakeGitHub()
+    client.artifact = lambda url: {'url': url, 'size': 12, 'sha256': H, 'final_host': 'example.org'}
+    [report] = xim.verify_candidates(xim.package_info(path, tmp_path), before, client, reviewed=True)
+    assert report['candidate'] == '1.1.0' and report['kind'] == 'existing-latest'
+    assert report['assets'][0]['resources']['GLOBAL']['url'] == 'https://example.org/foo-1.1.0.tar.gz'

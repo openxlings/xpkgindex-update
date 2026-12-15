@@ -596,7 +596,7 @@ def verify_candidates(info, before, github, reviewed=False):
                 raise Invalid('candidate resource architecture matrix differs from declaration')
             for arch in [a for a in arches if a == 'shared' or a in (named or entry)]:
                 resource = entry if arch == 'shared' or named else entry[arch] if isinstance(entry, dict) else None
-                if not isinstance(resource, dict) or 'url' not in resource or 'sha256' not in resource:
+                if not isinstance(resource, dict) or 'sha256' not in resource:
                     raise Invalid('candidate must contain explicit URL and SHA256 resources')
                 if 'url' in resource:
                     url_regions = regions(resource['url'])
