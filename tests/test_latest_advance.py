@@ -8,7 +8,6 @@ platform that carries latest, its entry is preserved, and the move is strictly
 forward. These tests state that rule and each way it is refused.
 """
 import pytest
-
 from test_update import FakeGitHub
 
 from xpkgindex_update.adapters import xim_pkgindex as xim
