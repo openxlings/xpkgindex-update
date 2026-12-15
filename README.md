@@ -4,7 +4,7 @@ Discover releases. Verify resources. Open update PRs.
 
 A Python CLI and GitHub Action for [mcpp-index](https://github.com/mcpplibs/mcpp-index)
 and [xim-pkgindex](https://github.com/openxlings/xim-pkgindex).
-New versions are appended; published versions and mirrors stay intact.
+New versions are appended; published versions and mirrors stay intact. A reviewed change may promote latest to an already-listed newer version.
 Identical cross-platform resources are declared once.
 
 ## Declare (mcpp-index)
