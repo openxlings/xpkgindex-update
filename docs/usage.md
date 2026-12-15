@@ -335,6 +335,16 @@ the updater never writes. For a reviewed pull request, pass `--reviewed`: publis
 versions and the latest policy are still enforced, while those corrections are left
 to review and the index's installation CI.
 
+Automatic updates remain append-only: `latest` may only advance to a version the
+updater just appended. A reviewed change may also promote `latest` to a version
+already listed in the table (a line promotion, for example llvm moving to the
+`23.1.3` entries it already publishes). The target must be strictly newer than the
+previous `latest`, be present on every platform block that names it as `latest`,
+and keep its published entry intact (or change only through a corrective revision,
+floor update or gained architecture). `verify --reviewed` checks the target's
+complete declared matrix and every configured resource, reporting
+`kind: existing-latest`.
+
 ### Scan batches, fairness and reusable PRs
 
 `max_packages` is the scan **batch size**, not the number of upgrades or PRs.

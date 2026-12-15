@@ -518,11 +518,14 @@ def accepts(info, plat, version, declared, have, backfill):
 
 
 def verify_candidates(info, before, github, reviewed=False):
-    """Verify only versions added in this diff; never discover future releases.
+    """Verify versions added in this diff and a reviewed latest advance target.
 
-    Update candidates must match the declared matrix. Historical additions keep
-    the same platform, architecture, region and SHA256 requirements, but their
-    URLs are the ones the reviewed entry declares."""
+    New versions are verified without discovering future releases; a reviewed
+    change may also move latest to an already-listed version, and then that
+    target version is verified too (its declared matrix and every configured
+    resource), while automatic updates still add only new versions. Historical
+    additions keep the same platform, architecture, region and SHA256
+    requirements, but their URLs are the ones the reviewed entry declares."""
     guard(before.replace('\r\n', '\n'), info['text'].replace('\r\n', '\n'), reviewed=reviewed)
     validate_config(info)
     old = parse(before).fields['xpm'].fields
@@ -531,14 +534,34 @@ def verify_candidates(info, before, github, reviewed=False):
     if not platform_divergent(info) and any(added != versions for added in additions.values()):
         raise Invalid('candidate additions must cover every platform')
     auto, expected = config(info), matrix(info)
+    latest_after = {plat: data['node'].fields['latest'].table()['ref'].string()
+                    for plat, data in info['platforms'].items() if 'latest' in data['node'].fields}
+    existing_targets = set()
+    if reviewed:
+        for plat, data in info['platforms'].items():
+            old_plat = old.get(plat)
+            if old_plat is None or plat not in latest_after:
+                continue
+            old_latest = old_plat.fields.get('latest')
+            if old_latest is None:
+                continue
+            old_ref = old_latest.table()['ref'].string()
+            new_ref = latest_after[plat]
+            if new_ref != old_ref and new_ref in old_plat.fields and new_ref not in additions.get(plat, set()):
+                existing_targets.add(new_ref)
     reports = []
-    for version in sorted(versions, key=version_key):
-        backfill = historical(version, old)
+    for version in sorted(versions | existing_targets, key=version_key):
+        is_existing = version in existing_targets
+        backfill = False if is_existing else historical(version, old)
         assets = []
         for plat, arches in expected.items():
-            if version not in additions[plat]:
+            if version in additions[plat]:
+                node = info['platforms'][plat]['entries'][version]
+            elif is_existing and plat in info['platforms'] and version in info['platforms'][plat]['entries'] \
+                    and latest_after.get(plat) == version:
+                node = info['platforms'][plat]['entries'][version]
+            else:
                 continue
-            node = info['platforms'][plat]['entries'][version]
             entry = node.plain()
             source = platform_source(info['package']['xpm'].fields, plat)
             aliases = template_aliases(node)
@@ -569,20 +592,34 @@ def verify_candidates(info, before, github, reviewed=False):
                 if not accepts(info, plat, version, set(arches), set(named), backfill):
                     raise Invalid('candidate resource architecture matrix differs from declaration')
                 entry = {**entry, 'sha256': next(iter(entry['sha256'].values()))}
-            elif not accepts(info, plat, version, set(arches), set(entry), backfill):
+            elif not accepts(info, plat, version, set(arches), entry_arches(node) or {'shared'}, backfill):
                 raise Invalid('candidate resource architecture matrix differs from declaration')
             for arch in [a for a in arches if a == 'shared' or a in (named or entry)]:
-                resource = entry if arch == 'shared' or named else entry[arch]
-                if set(resource) != {'url', 'sha256'}:
+                resource = entry if arch == 'shared' or named else entry[arch] if isinstance(entry, dict) else None
+                if not isinstance(resource, dict) or 'sha256' not in resource:
                     raise Invalid('candidate must contain explicit URL and SHA256 resources')
+                if 'url' in resource:
+                    url_regions = regions(resource['url'])
+                else:
+                    source_node = platform_source(info['package']['xpm'].fields, plat)
+                    if source_node is None:
+                        raise Invalid('candidate has no URL')
+                    url_regions = {}
+                    for region, template in regions(source_node.plain()).items():
+                        url = template.replace('${version}', version)
+                        if '${' in url:
+                            raise Invalid('candidate source template needs more than the version')
+                        url_regions[region] = url
                 resources = {region: {'url': url, 'sha256': resource['sha256']}
-                             for region, url in regions(resource['url']).items()}
+                             for region, url in url_regions.items()}
                 if set(resources) - set(auto['targets']) or any(t['required'] and r not in resources for r, t in auto['targets'].items()):
                     raise Invalid('candidate omits a required resource or adds an undeclared region')
                 assets.append({'platform': plat, 'arch': arch, 'resources': resources})
+        if not assets:
+            continue
         if len({tuple(sorted(a['resources'])) for a in assets}) != 1:
             raise Invalid('candidate optional targets must cover the full matrix')
-        tag = None if backfill else candidate_tag(info, version, assets)
+        tag = None if backfill or is_existing else candidate_tag(info, version, assets)
         for asset in assets:
             for region, resource in asset['resources'].items():
                 checked = verify_resource(github, resource['url'], auto.get('verify') == 'sha256-sidecar')
@@ -594,7 +631,12 @@ def verify_candidates(info, before, github, reviewed=False):
             if global_fallback(asset['resources']):
                 raise Invalid('CN mirror redirects to the GLOBAL download host')
         report = {'id': info['id'], 'candidate': version, 'status': 'verified', 'assets': assets}
-        reports.append({**report, 'kind': 'historical'} if backfill else {**report, 'tag': tag})
+        if is_existing:
+            reports.append({**report, 'kind': 'existing-latest'})
+        elif backfill:
+            reports.append({**report, 'kind': 'historical'})
+        else:
+            reports.append({**report, 'tag': tag})
     return reports
 
 
@@ -770,10 +812,25 @@ def guard(before, after, reviewed=False):
         if auto is None or auto.plain().get('latest', 'advance') != 'advance':
             raise Invalid('latest movement requires the advance policy')
         old_v, new_v = ref.table()['ref'].string(), target.table()['ref'].string()
-        if version_key(new_v) <= version_key(old_v) or new_v in previous.fields:
+        if version_key(new_v) <= version_key(old_v):
+            raise Invalid('latest must advance to a newer version')
+        existing_target = new_v in previous.fields
+        if existing_target and not reviewed:
             raise Invalid('latest must advance to a newly appended version')
         if new_v not in current.fields:
             raise Invalid('latest target does not exist')
+        if existing_target:
+            # A reviewed advance may point latest at a version already listed
+            # (a line promotion, e.g. llvm moving to the 23.1.3 entries it
+            # already published). The target must be present on every
+            # platform block that names it as latest; the entry itself stays
+            # protected by assert_preserved above.
+            for plat_name in PLATFORMS:
+                block = new.fields.get(plat_name) if new else None
+                if block is None or 'latest' not in block.fields:
+                    continue
+                if block.fields['latest'].table()['ref'].string() == new_v and new_v not in block.fields:
+                    raise Invalid(f'latest target does not exist on {plat_name}')
 
     moved = any(old.fields.get(p) and old.fields[p].fields.get("latest")
                 and new.fields.get(p) and new.fields[p].fields.get("latest")
