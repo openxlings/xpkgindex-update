@@ -529,7 +529,10 @@ def verify_candidates(info, before, github, reviewed=False):
     guard(before.replace('\r\n', '\n'), info['text'].replace('\r\n', '\n'), reviewed=reviewed)
     validate_config(info)
     old = parse(before).fields['xpm'].fields
-    additions = {p: set(data['entries']) - set(old[p].fields) for p, data in info['platforms'].items()}
+    # A platform the package did not have before this change has no old table: every
+    # version it lists is an addition.
+    additions = {p: set(data['entries']) - (set(old[p].fields) if p in old else set())
+                 for p, data in info['platforms'].items()}
     versions = set().union(*additions.values()) if additions else set()
     if not platform_divergent(info) and any(added != versions for added in additions.values()):
         raise Invalid('candidate additions must cover every platform')
