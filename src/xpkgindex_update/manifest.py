@@ -529,8 +529,11 @@ def assert_preserved(before: str, after: str) -> None:
     for plat, entries in old.items():
         if not set(entries) <= set(new.get(plat, {})):
             raise Invalid("existing version was removed")
-        if list(entries) != [k for k in new[plat] if k in entries]:
-            raise Invalid("existing version order changed")
+        # Of each table: versions moved into one that a platform refers to stand there in the order they had.
+        for block in platform_chain(new_xpm, plat):
+            kept = [k for k in block.fields if k in entries]
+            if kept != [k for k in entries if k in block.fields]:
+                raise Invalid("existing version order changed")
         for version, raw in entries.items():
             if new[plat][version] != raw:
                 old_plain = _entry_plain(resolved_entry(old_xpm, plat, version))
