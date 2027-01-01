@@ -116,6 +116,23 @@ literal-key references in existing descriptors are read statically; Lua is
 never executed. Shared definitions are covered by the same preservation checks
 as inline entries. Mutation, rebinding and dynamic references are rejected.
 
+A package of xim-pkgindex whose releases are images for every system states them
+in `openkal`, the platform of images, and the systems refer to it:
+
+```lua
+xpm = {
+    openkal = { ["latest"] = { ref = "2.0.0" }, ["2.0.0"] = { url = "…", sha256 = "…" } },
+    linux   = { inherits = "openkal", ["1.0.0"] = { url = "…", sha256 = "…" } },
+    macosx  = { inherits = "openkal" },
+}
+```
+
+A table that refers to another one and states no `latest` of its own holds
+history: the resources are declared for `openkal` alone, and a new version and
+`latest` are written there. Moving entries that several tables repeat into one
+is a reviewed change; an entry that was moved is the one that was there, and is
+not downloaded again.
+
 ## Develop
 
 ```sh

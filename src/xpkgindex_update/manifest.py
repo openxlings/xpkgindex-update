@@ -9,7 +9,8 @@ from pathlib import Path
 from .github import BudgetExceeded, GitHub, WaitingAssets
 from .lua_edit import Invalid, Node, parse
 
-PLATFORMS = ("linux", "macosx", "windows")
+# What a package is made for. `openkal` is the platform of images, which start on every system (xpkg spec 4.10).
+PLATFORMS = ("linux", "macosx", "windows", "openkal")
 
 
 def descriptor_digest(text: str) -> str:
@@ -95,6 +96,11 @@ def platform_chain(xpm: dict[str, Node], plat: str) -> list[Node]:
         chain.append(xpm[name].definition())
         name = referred(xpm[name])
     return chain
+
+
+def latest_of(xpm: dict[str, Node], plat: str) -> Node | None:
+    """The `latest` a platform reads: its own, else the one of the tables it refers to."""
+    return next((block.fields["latest"] for block in platform_chain(xpm, plat) if "latest" in block.fields), None)
 
 
 def version_entries(node: Node) -> dict[str, Node]:
