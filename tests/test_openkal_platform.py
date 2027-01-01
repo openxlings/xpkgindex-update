@@ -91,6 +91,23 @@ def test_a_moved_image_is_the_one_that_was_there(index):
         xim.guard(BEFORE, AFTER.replace('["1.0.0"] = { url = "linux.tar.gz", sha256 = "linux" },', ''), reviewed=True)
 
 
+def test_versions_written_newest_first_keep_their_order_in_each_table():
+    def newest_first(text):
+        for system in ('linux', 'windows'):
+            line = f'["1.0.0"] = {{ url = "{system}.tar.gz", sha256 = "{system}" }},'
+            text = text.replace('            ' + line + '\n            ' + IMAGE, '            ' + IMAGE + '\n            ' + line)
+        return text
+    before = newest_first(BEFORE)
+    assert before != BEFORE
+    xim.guard(before, AFTER, reviewed=True)
+    swapped = AFTER.replace('["1.0.0"] = { url = "linux.tar.gz", sha256 = "linux" },',
+                            '["1.0.0"] = { url = "linux.tar.gz", sha256 = "linux" }, ["0.9.0"] = { url = "l", sha256 = "l" },')
+    first = before.replace('["1.0.0"] = { url = "linux.tar.gz", sha256 = "linux" },',
+                           '["0.9.0"] = { url = "l", sha256 = "l" }, ["1.0.0"] = { url = "linux.tar.gz", sha256 = "linux" },')
+    with pytest.raises(Invalid, match='order changed'):
+        xim.guard(first, swapped, reviewed=True)
+
+
 def test_a_new_version_is_written_once(index):
     root, path = index
     client = FakeGitHub()
@@ -104,3 +121,11 @@ def test_a_new_version_is_written_once(index):
     xpm = parse(after).fields['xpm'].fields
     assert latest_of(xpm, 'linux').fields['ref'].string() == '2.1.0'
     assert 'latest' not in xpm['linux'].fields
+
+
+def test_an_entry_of_expressions_is_no_moved_one():
+    old = parse('package = { xpm = { linux = { ["1.0.0"] = { url = base .. "a", sha256 = "a" }, '
+                '["2.0.0"] = { url = "b", sha256 = "b" } } } }').fields['xpm'].fields
+    new = parse('package = { xpm = { openkal = { ["1.0.0"] = { url = base .. "a", sha256 = "a" }, '
+                '["2.0.0"] = { url = "b", sha256 = "b" } } } }').fields['xpm'].fields['openkal'].fields
+    assert xim.moved_entries(old, new) == {"2.0.0"}

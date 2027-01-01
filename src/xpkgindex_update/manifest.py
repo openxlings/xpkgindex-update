@@ -525,16 +525,19 @@ def gains_architectures(old_plain, new_plain) -> bool:
 def assert_preserved(before: str, after: str) -> None:
     old = version_blocks(before)
     new = version_blocks(after)
+    old_xpm, new_xpm = parse(before).table()["xpm"].fields, parse(after).table()["xpm"].fields
     for plat, entries in old.items():
         if not set(entries) <= set(new.get(plat, {})):
             raise Invalid("existing version was removed")
-        if list(entries) != [k for k in new[plat] if k in entries]:
-            raise Invalid("existing version order changed")
+        # Of each table: versions moved into one that a platform refers to stand there in the order they had.
+        for block in platform_chain(new_xpm, plat):
+            kept = [k for k in block.fields if k in entries]
+            if kept != [k for k in entries if k in block.fields]:
+                raise Invalid("existing version order changed")
         for version, raw in entries.items():
             if new[plat][version] != raw:
-                before_pkg = resolved_entry(parse(before).table()["xpm"].fields, plat, version)
-                after_pkg = resolved_entry(parse(after).table()["xpm"].fields, plat, version)
-                old_plain, new_plain = _entry_plain(before_pkg), _entry_plain(after_pkg)
+                old_plain = _entry_plain(resolved_entry(old_xpm, plat, version))
+                new_plain = _entry_plain(resolved_entry(new_xpm, plat, version))
                 if not (is_corrective_revision(old_plain, new_plain, version)
                         or gains_architectures(old_plain, new_plain)):
                     raise Invalid(f"existing version changed: {plat}/{version}")
