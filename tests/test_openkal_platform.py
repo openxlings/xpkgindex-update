@@ -104,3 +104,11 @@ def test_a_new_version_is_written_once(index):
     xpm = parse(after).fields['xpm'].fields
     assert latest_of(xpm, 'linux').fields['ref'].string() == '2.1.0'
     assert 'latest' not in xpm['linux'].fields
+
+
+def test_an_entry_of_expressions_is_no_moved_one():
+    old = parse('package = { xpm = { linux = { ["1.0.0"] = { url = base .. "a", sha256 = "a" }, '
+                '["2.0.0"] = { url = "b", sha256 = "b" } } } }').fields['xpm'].fields
+    new = parse('package = { xpm = { openkal = { ["1.0.0"] = { url = base .. "a", sha256 = "a" }, '
+                '["2.0.0"] = { url = "b", sha256 = "b" } } } }').fields['xpm'].fields['openkal'].fields
+    assert xim.moved_entries(old, new) == {"2.0.0"}

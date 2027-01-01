@@ -525,6 +525,19 @@ def accepts(info, plat, version, declared, have, backfill):
     return bool(have) and required <= have <= declared
 
 
+def moved_entries(old, entries):
+    """The versions of `entries` that a platform's table of the package before had with the same resource."""
+    def resource(version, node):
+        # An entry of expressions names no resource that could be compared.
+        try:
+            return version, repr(node.plain())
+        except Invalid:
+            return None
+    had = {resource(v, n) for plat in PLATFORMS for block in platform_chain(old, plat)
+           for v, n in block.fields.items() if ordered(v)} - {None}
+    return {v for v, n in entries.items() if resource(v, n) in had}
+
+
 def verify_candidates(info, before, github, reviewed=False):
     """Verify versions added in this diff and a reviewed latest advance target.
 
@@ -540,10 +553,7 @@ def verify_candidates(info, before, github, reviewed=False):
     # A platform the package did not have before this change has no old table: every
     # version it lists is an addition, but one that another platform's table had: an entry that was moved, whose
     # resource is the same.
-    moved = {(v, repr(n.plain())) for p in old if p in PLATFORMS for block in platform_chain(old, p)
-             for v, n in block.fields.items() if ordered(v) and n.kind == 'table'}
-    additions = {p: set(data['entries']) - (set(old[p].fields) if p in old else
-                                            {v for v, n in data['entries'].items() if (v, repr(n.plain())) in moved})
+    additions = {p: set(data['entries']) - (set(old[p].fields) if p in old else moved_entries(old, data['entries']))
                  for p, data in info['platforms'].items()}
     versions = set().union(*additions.values()) if additions else set()
     if not platform_divergent(info) and any(added != versions for added in additions.values()):
