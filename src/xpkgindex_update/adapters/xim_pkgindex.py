@@ -14,7 +14,11 @@ from ..manifest import (
     assert_preserved,
     descriptor_digest,
     expand,
+    latest_of,
     ordered,
+    platform_chain,
+    referred,
+    resolved_entry,
     tag_version,
 )
 from ..manifest import (
@@ -46,6 +50,10 @@ def package_info(path: Path, root: Path) -> dict:
     if xpm:
         for plat, node in xpm.table().items():
             if plat in PLATFORMS and node.kind == 'table':
+                # A table that refers to another one of the package and states no `latest` of its own holds history: new
+                # versions are the other table's, which it reads (`linux = { inherits = "openkal", ["1.0"] = ... }`).
+                if referred(node) in xpm.table() and 'latest' not in node.fields:
+                    continue
                 entries = {v: n for v, n in node.fields.items() if re.match(r'^(?:[0-9]|b[0-9])', v)}
                 if entries:
                     platforms[plat] = {'node': node, 'entries': entries}
@@ -530,8 +538,12 @@ def verify_candidates(info, before, github, reviewed=False):
     validate_config(info)
     old = parse(before).fields['xpm'].fields
     # A platform the package did not have before this change has no old table: every
-    # version it lists is an addition.
-    additions = {p: set(data['entries']) - (set(old[p].fields) if p in old else set())
+    # version it lists is an addition, but one that another platform's table had: an entry that was moved, whose
+    # resource is the same.
+    moved = {(v, repr(n.plain())) for p in old if p in PLATFORMS for block in platform_chain(old, p)
+             for v, n in block.fields.items() if ordered(v) and n.kind == 'table'}
+    additions = {p: set(data['entries']) - (set(old[p].fields) if p in old else
+                                            {v for v, n in data['entries'].items() if (v, repr(n.plain())) in moved})
                  for p, data in info['platforms'].items()}
     versions = set().union(*additions.values()) if additions else set()
     if not platform_divergent(info) and any(added != versions for added in additions.values()):
@@ -802,12 +814,11 @@ def guard(before, after, reviewed=False):
     ext = parse(after).fields.get('extensions')
     auto = ext.fields.get('autoupdate') if ext else None
     for plat in PLATFORMS:
-        previous = old.fields.get(plat)
-        current = new.fields.get(plat) if new else None
-        ref = previous.fields.get('latest') if previous else None
+        # Read as an installer reads it: a table may take `latest` and its versions from the one it refers to.
+        ref = latest_of(old.fields, plat)
         if ref is None:
             continue
-        target = current.fields.get('latest') if current else None
+        target = latest_of(new.fields, plat) if new else None
         if target is None:
             raise Invalid('latest was removed')
         if ref.plain() == target.plain():
@@ -817,10 +828,10 @@ def guard(before, after, reviewed=False):
         old_v, new_v = ref.table()['ref'].string(), target.table()['ref'].string()
         if version_key(new_v) <= version_key(old_v):
             raise Invalid('latest must advance to a newer version')
-        existing_target = new_v in previous.fields
+        existing_target = resolved_entry(old.fields, plat, new_v) is not None
         if existing_target and not reviewed:
             raise Invalid('latest must advance to a newly appended version')
-        if new_v not in current.fields:
+        if resolved_entry(new.fields, plat, new_v) is None:
             raise Invalid('latest target does not exist')
         if existing_target:
             # A reviewed advance may point latest at a version already listed
@@ -829,20 +840,17 @@ def guard(before, after, reviewed=False):
             # platform block that names it as latest; the entry itself stays
             # protected by assert_preserved above.
             for plat_name in PLATFORMS:
-                block = new.fields.get(plat_name) if new else None
-                if block is None or 'latest' not in block.fields:
-                    continue
-                if block.fields['latest'].table()['ref'].string() == new_v and new_v not in block.fields:
+                named = latest_of(new.fields, plat_name) if new else None
+                if named is not None and named.table()['ref'].string() == new_v and resolved_entry(new.fields, plat_name, new_v) is None:
                     raise Invalid(f'latest target does not exist on {plat_name}')
 
-    moved = any(old.fields.get(p) and old.fields[p].fields.get("latest")
-                and new.fields.get(p) and new.fields[p].fields.get("latest")
-                and old.fields[p].fields["latest"].plain() != new.fields[p].fields["latest"].plain()
-                for p in PLATFORMS)
+    def latest(xpm, plat):
+        node = latest_of(xpm.fields, plat)
+        return node.plain() if node is not None else None
+    moved = any(latest(old, p) and latest(new, p) and latest(old, p) != latest(new, p) for p in PLATFORMS)
     divergent = auto is not None and auto.plain().get('divergence') == 'platform'
     if moved and not divergent:
-        targets = [new.fields[p].fields["latest"].fields["ref"].string()
-                   for p in PLATFORMS if p in old.fields and "latest" in old.fields[p].fields]
+        targets = [latest_of(new.fields, p).fields["ref"].string() for p in PLATFORMS if latest(old, p)]
         if len(set(targets)) != 1:
             raise Invalid("latest advancement must cover every platform")
     if not reviewed and parse(before).end and before[parse(before).end:] != after[parse(after).end:]:
