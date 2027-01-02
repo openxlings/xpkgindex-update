@@ -873,7 +873,9 @@ def _assert_revision_covers_platforms(before, after):
     superseded archive under the same version key -- the omission reads as a
     stale mirror, not a choice, which is what the version-set parity test
     states for the keys themselves. An entry that only gains an artifact for
-    another architecture repacks nothing: it is one platform's."""
+    another architecture repacks nothing: it is one platform's. The images of
+    a version (`openkal`) are a release of their own, built apart from the
+    systems' archives: a repack of either says nothing of the other."""
     from ..manifest import _entry_plain, gains_architectures, resolved_entry, version_blocks
     old, new = version_blocks(before), version_blocks(after)
     old_xpm, new_xpm = parse(before).fields['xpm'].fields, parse(after).fields['xpm'].fields
@@ -887,7 +889,7 @@ def _assert_revision_covers_platforms(before, after):
                 changed.setdefault(version, set()).add(plat)
     for version, plats in changed.items():
         carrying = {plat for plat, entries in old.items() if version in entries}
-        if carrying != plats:
-            missing = ", ".join(sorted(carrying - plats))
-            raise Invalid(
-                f"corrective revision of {version} must cover every platform; still unchanged: {missing}")
+        for kind in ({'openkal'}, set(PLATFORMS) - {'openkal'}):
+            if plats & kind and (missing := (carrying & kind) - plats):
+                raise Invalid(f"corrective revision of {version} must cover every platform; "
+                              f"still unchanged: {', '.join(sorted(missing))}")

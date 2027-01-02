@@ -129,3 +129,20 @@ def test_an_entry_of_expressions_is_no_moved_one():
     new = parse('package = { xpm = { openkal = { ["1.0.0"] = { url = base .. "a", sha256 = "a" }, '
                 '["2.0.0"] = { url = "b", sha256 = "b" } } } }').fields['xpm'].fields['openkal'].fields
     assert xim.moved_entries(old, new) == {"2.0.0"}
+
+
+def test_a_revision_of_the_images_is_their_own_and_one_of_a_system_is_every_systems():
+    """The images of a version are built apart from the systems' archives, so a repack of either leaves the other."""
+    def stating(**revisions):
+        return package(['linux'], ''.join(
+            f'        {platform} = {{\n            ["latest"] = {{ ref = "1.0.0" }},\n            ["1.0.0"] = {{ '
+            + (f'revision = {revisions[platform]}, ' if platform in revisions else '')
+            + f'url = "{platform}.tar.gz", sha256 = "{platform}" }},\n        }},\n'
+            for platform in ('openkal', 'linux', 'windows')))
+
+    xim.guard(stating(), stating(openkal=1), reviewed=True)
+    xim.guard(stating(), stating(linux=1, windows=1), reviewed=True)
+    with pytest.raises(Invalid, match='must cover every platform; still unchanged: windows$'):
+        xim.guard(stating(), stating(linux=1), reviewed=True)
+    with pytest.raises(Invalid, match='must cover every platform; still unchanged: linux$'):
+        xim.guard(stating(), stating(openkal=1, windows=1), reviewed=True)
